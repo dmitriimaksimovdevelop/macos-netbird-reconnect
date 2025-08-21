@@ -162,10 +162,8 @@ You should see `netbird-reconnectd starting (pid=...)` and, after a sleep/wake c
 When you update the binary or plist, do:
 
 ```bash
-launchctl bootout gui/$(id -u)/com.netbird.reconnectd || true
+launchctl bootout gui/$(id -u)/com.netbird.reconnectd 2>/dev/null
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.netbird.reconnectd.plist
-launchctl enable gui/$(id -u)/com.netbird.reconnectd
-launchctl kickstart -k gui/$(id -u)/com.netbird.reconnectd
 ```
 
 ---
