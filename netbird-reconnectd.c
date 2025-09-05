@@ -11,12 +11,13 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <stdlib.h>
 
 extern char **environ;
 static io_connect_t root_port = MACH_PORT_NULL;
 
 static const char *LOG_PATH   = "/tmp/netbird-reconnectd.log";
-static const char *NETBIRD    = "/usr/local/bin/netbird";
+static const char *NETBIRD    = "netbird";   // resolved via PATH by posix_spawnp
 static const int   SLEEP_BEFORE_UP_SEC = 5;
 
 static void log_msg(const char *fmt, ...) {
@@ -50,7 +51,7 @@ static int spawn_and_wait(const char *bin, char *const argv[], char *const envp[
     }
 
     pid_t pid;
-    int rc = posix_spawn(&pid, bin, (fd >= 0 ? &fa : NULL), NULL, argv, envp ? envp : environ);
+    int rc = posix_spawnp(&pid, bin, (fd >= 0 ? &fa : NULL), NULL, argv, envp ? envp : environ);
 
     if (fd >= 0) close(fd);
     posix_spawn_file_actions_destroy(&fa);
@@ -105,14 +106,8 @@ static void nb_status_log(void) {
 
 static void do_reconnect(void) {
     log_msg("wake detected → reconnect sequence start");
-    {
-        int ok = access(NETBIRD, X_OK);
-        if (ok != 0) {
-            log_msg("WARNING: netbird not found or not executable at '%s'", NETBIRD);
-        } else {
-            log_msg("using NETBIRD path: %s", NETBIRD);
-        }
-    }
+    log_msg("using NETBIRD command: %s (PATH lookup via posix_spawnp)", NETBIRD);
+
     (void)nb_down();
     log_msg("sleep %ds before up", SLEEP_BEFORE_UP_SEC);
     sleep_seconds(SLEEP_BEFORE_UP_SEC);
