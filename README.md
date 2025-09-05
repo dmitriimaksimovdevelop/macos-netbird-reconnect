@@ -1,54 +1,76 @@
 # netbird-reconnectd (macOS)
 
-A tiny macOS daemon that listens for system wake events and forces a clean NetBird VPN reconnect:
+A tiny macOS daemon that listens for system wake events and forces a clean NetBird VPN reconnect.
 
 ```
 wake → netbird down → short delay → netbird up --enable-lazy-connection → status
 ```
 
-The program uses IOKit power notifications and `posix_spawn` (no shell). All output is appended to `/tmp/netbird-reconnectd.log`.
+* Uses IOKit power notifications (sleep/wake callback).
+* Spawns NetBird commands with `posix_spawnp` (no shell; resolves via `$PATH`).
+* Logs to **stderr**; when run via Homebrew services, logs are written to Homebrew's log files.
 
 ---
 
 ## How it works
 
-- Registers a power notification callback with `IORegisterForSystemPower`.
-- On wake (`kIOMessageSystemHasPoweredOn`), runs:
+* Registers a power notification callback with `IORegisterForSystemPower`.
+* On wake (`kIOMessageSystemHasPoweredOn`), runs:
+
   1. `netbird down`
-  2. waits a few seconds (default: 5)
-  3. `netbird up --enable-lazy-connection` with `NB_ENABLE_EXPERIMENTAL_LAZY_CONN=true`
+  2. wait a few seconds (default: `SLEEP_BEFORE_UP_SEC = 5`)
+  3. `netbird up --enable-lazy-connection` with `NB_ENABLE_EXPERIMENTAL_LAZY_CONN=true` (set internally)
   4. `netbird status`
-- Everything (including child processes’ stdout/stderr) is logged to `/tmp/netbird-reconnectd.log`.
+* `posix_spawnp("netbird", ...)` looks up `netbird` in `$PATH`.
+* On startup, the daemon sets a sane default `PATH` for `launchd` contexts if needed: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`.
 
 ---
 
 ## Requirements
 
-- macOS 11+ (Intel or Apple Silicon).
-- NetBird CLI installed (via Homebrew or otherwise):
-  - Intel default: `/usr/local/bin/netbird`
-  - Apple Silicon default: `/opt/homebrew/bin/netbird`
-- Xcode Command Line Tools or any recent `clang`/`cmake`.
-
-Check where NetBird lives:
-
-```bash
-which netbird
-```
-
-If it’s not `/usr/local/bin/netbird`, edit the `NETBIRD` constant in `netbird-reconnectd.c`.
+* macOS 11+ (Intel or Apple Silicon)
+* NetBird CLI installed (e.g., `brew install netbird`)
+* Xcode Command Line Tools or a recent `clang`/`cmake`
 
 ---
 
-## Build
+## Install via Homebrew (recommended)
+
+```bash
+brew tap dmitriimaksimovdevelop/tap
+brew install dmitriimaksimovdevelop/tap/macos-netbird-reconnect
+brew services start macos-netbird-reconnect
+```
+
+**Status & Logs**
+
+```bash
+brew services list | grep -i netbird
+# Logs (captured from stderr):
+tail -f "$(brew --prefix)/var/log/netbird-reconnectd.log"
+```
+
+**Stop / Uninstall**
+
+```bash
+brew services stop macos-netbird-reconnect
+brew uninstall macos-netbird-reconnect
+```
+
+> The Homebrew service definition includes a proper `PATH` so `posix_spawnp` can find `netbird` without hardcoded paths.
+
+---
+
+## Build from source
 
 ### Option A — clang one-liner
 
 ```bash
-clang -O2 -Wall -Wextra netbird-reconnectd.c -o netbird-reconnectd   -framework IOKit -framework CoreFoundation
+clang -O2 -Wall -Wextra netbird-reconnectd.c -o netbird-reconnectd \
+  -framework IOKit -framework CoreFoundation
 ```
 
-### Option B — CMake (recommended / CLion)
+### Option B — CMake (e.g., CLion)
 
 ```bash
 cmake -S . -B build
@@ -56,47 +78,30 @@ cmake --build build --config Release
 # Result: build/netbird-reconnectd
 ```
 
-> If you use CLion, just open the project, let it generate the default CMake profile, and build the `netbird-reconnectd` target.
-
 ---
 
 ## Configuration
 
-Open `netbird-reconnectd.c` and adjust:
+Edit in `netbird-reconnectd.c` if desired:
 
-- `NETBIRD`: absolute path to the NetBird binary.
-- `SLEEP_BEFORE_UP_SEC`: seconds to wait after wake before `up`.
+* `SLEEP_BEFORE_UP_SEC`: seconds to wait after wake before `up` (default `5`).
 
-Rebuild after changes.
+> You **do not** need to set the NetBird path. The daemon uses `posix_spawnp("netbird", ...)` and relies on `$PATH`.
 
 ---
 
-## Running manually
+## Running manually (without Homebrew)
 
 ```bash
 ./netbird-reconnectd
-tail -f /tmp/netbird-reconnectd.log
 ```
 
-Stop with `Ctrl+C` in that terminal.
+* Logs are written to **stderr**; you'll see them in your terminal.
+* Stop with `Ctrl+C`.
 
----
+### Optional: install as a LaunchAgent (manual)
 
-## Install as a LaunchAgent (per-user)
-
-This runs when you log in and continues in the background.
-
-1. **Place the binary**
-
-```bash
-mkdir -p ~/bin
-cp build/netbird-reconnectd ~/bin/netbird-reconnectd
-chmod +x ~/bin/netbird-reconnectd
-```
-
-2. **Create the plist**
-
-Save as `~/Library/LaunchAgents/com.netbird.reconnectd.plist`:
+Save as `~/Library/LaunchAgents/com.netbird.reconnectd.plist` (adjust the absolute path to your binary):
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -112,13 +117,19 @@ Save as `~/Library/LaunchAgents/com.netbird.reconnectd.plist`:
       <string>/Users/USERNAME/bin/netbird-reconnectd</string>
     </array>
 
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>PATH</key>
+      <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+
     <key>RunAtLoad</key>
     <true/>
 
     <key>KeepAlive</key>
     <false/>
 
-    <!-- Optional: launchd logs (the app itself logs to /tmp/netbird-reconnectd.log) -->
+    <!-- Optional: route launchd's own stdout/stderr (daemon already logs to stderr) -->
     <key>StandardOutPath</key>
     <string>/tmp/netbird-reconnectd.launchd.out.log</string>
     <key>StandardErrorPath</key>
@@ -130,86 +141,48 @@ Save as `~/Library/LaunchAgents/com.netbird.reconnectd.plist`:
 </plist>
 ```
 
-> Replace `/Users/USERNAME/bin/netbird-reconnectd` with your **absolute** path.
-
-Validate the plist:
+Load / reload:
 
 ```bash
-plutil -lint ~/Library/LaunchAgents/com.netbird.reconnectd.plist
-```
-
-3. **Load, enable, start**
-
-```bash
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.netbird.reconnectd.plist
-launchctl enable gui/$(id -u)/com.netbird.reconnectd
-launchctl kickstart -k gui/$(id -u)/com.netbird.reconnectd
-```
-
-4. **Verify**
-
-```bash
-launchctl print gui/$(id -u)/com.netbird.reconnectd | head -n 50
-tail -f /tmp/netbird-reconnectd.log
-```
-
-You should see `netbird-reconnectd starting (pid=...)` and, after a sleep/wake cycle, the reconnect sequence.
-
----
-
-## Update / Reload
-
-When you update the binary or plist, do:
-
-```bash
-launchctl bootout gui/$(id -u)/com.netbird.reconnectd 2>/dev/null
+launchctl bootout gui/$(id -u)/com.netbird.reconnectd 2>/dev/null || true
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.netbird.reconnectd.plist
 ```
 
----
-
-## Uninstall
+Check status and live logs:
 
 ```bash
-launchctl bootout gui/$(id -u)/com.netbird.reconnectd || true
-rm -f ~/Library/LaunchAgents/com.netbird.reconnectd.plist
-rm -f ~/bin/netbird-reconnectd
+launchctl print gui/$(id -u)/com.netbird.reconnectd | head -n 80
+log stream --predicate 'process == "netbird-reconnectd"' --style syslog --info
 ```
 
 ---
 
 ## Troubleshooting
 
-- **`Bootstrap failed: 5: Input/output error`**
-  - The most common cause is an invalid plist or a `ProgramArguments` path that doesn’t exist.
-  - Fix the absolute path in the plist, ensure the binary is executable, then `bootout` and `bootstrap` again.
-  - Always validate with `plutil -lint` before bootstrapping.
+* **`posix_spawn failed: rc=2 (No such file or directory) for netbird`**
 
-- **No log file at `/tmp/netbird-reconnectd.log`**
-  - Run the binary manually to see immediate errors.
-  - Confirm the `NETBIRD` path in the source matches your system.
-  - Check permissions on `/tmp`.
+  * NetBird CLI not installed or not on the service `$PATH`.
+  * Fix: `brew install netbird`. With Homebrew services, `PATH` is set automatically; for manual LaunchAgents, add `EnvironmentVariables.PATH` in the plist as shown above.
 
-- **`Exec format error` on Apple Silicon**
-  - Ensure you built an ARM64 binary (`clang` on Apple Silicon does this by default).
-  - Don’t try to run an Intel-only binary on ARM without Rosetta (and vice versa).
+* **Service not started / disappears**
 
-- **NetBird not found**
-  - Verify the actual path: `which netbird`.
-  - Update `NETBIRD` in the source, rebuild, redeploy the binary.
+  * Check: `brew services list | grep -i netbird`
+  * Foreground run for debugging: `brew services run macos-netbird-reconnect`
 
-- **Agent doesn’t start at login**
-  - Ensure the plist is in `~/Library/LaunchAgents/` (not LaunchDaemons).
-  - `RunAtLoad` must be `true`.
-  - Re-run the load sequence (`bootout` → `bootstrap` → `enable` → `kickstart`).
+* **`Bootstrap failed: 5: Input/output error`** (manual plist)
+
+  * Usually an invalid plist or wrong `ProgramArguments` path. Validate: `plutil -lint ~/Library/LaunchAgents/com.netbird.reconnectd.plist`.
+
+* **`Exec format error` on Apple Silicon**
+
+  * Ensure you built an ARM64 binary (Apple clang does this by default on Apple Silicon). Avoid running Intel-only binaries without Rosetta.
 
 ---
 
 ## Security notes
 
-- No shell is invoked; arguments/env are passed directly to `posix_spawn`.
-- Logs go to `/tmp/netbird-reconnectd.log`; rotate if needed.
-- Consider code signing if distributing to other machines.
+* No shell is invoked; arguments/env are passed directly to `posix_spawnp`.
+* Consider code signing if you distribute the binary.
 
 ---
 
