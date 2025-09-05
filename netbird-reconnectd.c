@@ -16,22 +16,20 @@
 extern char **environ;
 static io_connect_t root_port = MACH_PORT_NULL;
 
-static const char *LOG_PATH   = "/tmp/netbird-reconnectd.log";
-static const char *NETBIRD    = "netbird";   // resolved via PATH by posix_spawnp
+static const char *NETBIRD = "netbird";
 static const int   SLEEP_BEFORE_UP_SEC = 5;
 
 static void log_msg(const char *fmt, ...) {
-    FILE *f = fopen(LOG_PATH, "a");
-    if (!f) return;
     time_t now = time(NULL);
     struct tm tm; localtime_r(&now, &tm);
     char ts[32]; strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tm);
-    fprintf(f, "[%s] ", ts);
+
+    fprintf(stderr, "[%s] ", ts);
     va_list ap; va_start(ap, fmt);
-    vfprintf(f, fmt, ap);
+    vfprintf(stderr, fmt, ap);
     va_end(ap);
-    fprintf(f, "\n");
-    fclose(f);
+    fputc('\n', stderr);
+    fflush(stderr);
 }
 
 static void sleep_seconds(int sec) {
@@ -40,22 +38,8 @@ static void sleep_seconds(int sec) {
 }
 
 static int spawn_and_wait(const char *bin, char *const argv[], char *const envp[]) {
-    posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
-
-    int fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (fd >= 0) {
-        posix_spawn_file_actions_adddup2(&fa, fd, STDOUT_FILENO);
-        posix_spawn_file_actions_adddup2(&fa, fd, STDERR_FILENO);
-        posix_spawn_file_actions_addclose(&fa, fd);
-    }
-
     pid_t pid;
-    int rc = posix_spawnp(&pid, bin, (fd >= 0 ? &fa : NULL), NULL, argv, envp ? envp : environ);
-
-    if (fd >= 0) close(fd);
-    posix_spawn_file_actions_destroy(&fa);
-
+    int rc = posix_spawnp(&pid, bin, NULL, NULL, argv, envp ? envp : environ);
     if (rc != 0) {
         log_msg("posix_spawn failed: rc=%d (%s) for %s", rc, strerror(rc), bin);
         return rc;
@@ -92,8 +76,9 @@ static int nb_down(void) {
 static int nb_up_lazy(void) {
     log_msg("--- NB UP (lazy) ---");
     char *argv[] = { (char*)NETBIRD, (char*)"up", (char*)"--enable-lazy-connection", NULL };
-    char *envp[] = { (char*)"NB_ENABLE_EXPERIMENTAL_LAZY_CONN=true", NULL };
-    int rc = spawn_and_wait(NETBIRD, argv, envp);
+    setenv("NB_ENABLE_EXPERIMENTAL_LAZY_CONN", "true", 1);
+    int rc = spawn_and_wait(NETBIRD, argv, NULL);
+    unsetenv("NB_ENABLE_EXPERIMENTAL_LAZY_CONN");
     log_msg("up rc=%d", rc);
     return rc;
 }
@@ -111,6 +96,7 @@ static void do_reconnect(void) {
     (void)nb_down();
     log_msg("sleep %ds before up", SLEEP_BEFORE_UP_SEC);
     sleep_seconds(SLEEP_BEFORE_UP_SEC);
+
     int rc = nb_up_lazy();
     if (rc != 0) {
         log_msg("up failed (rc=%d), retry in 5s…", rc);
@@ -138,8 +124,12 @@ static void sleep_callback(void *refCon, io_service_t service, natural_t message
 }
 
 int main(void) {
-    { FILE *f = fopen(LOG_PATH, "a"); if (f) fclose(f); }
-    log_msg("netbird-reconnectd starting (pid=%d)", getpid());
+    const char *p = getenv("PATH");
+    if (!p || (!strstr(p, "/opt/homebrew/bin") && !strstr(p, "/usr/local/bin"))) {
+        setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", 1);
+        log_msg("PATH was empty/limited, set sane default for launchd context");
+    }
+    log_msg("netbird-reconnectd starting (pid=%d), PATH=%s", getpid(), getenv("PATH"));
 
     IONotificationPortRef notifyPortRef = NULL;
     io_object_t notifierObject = 0;
@@ -158,4 +148,3 @@ int main(void) {
     CFRunLoopRun();
     return 0;
 }
-
